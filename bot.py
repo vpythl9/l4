@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import sqlite3
-from datetime import date, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from telegram import ReplyKeyboardMarkup, Update
@@ -17,10 +17,11 @@ from telegram.ext import (
     filters,
 )
 
-from planner import CITIES, VIEW_LABELS, Event, Planner, parse_date
+from planner import VIEW_LABELS, Event, Planner, parse_date
 
 
 LOGGER = logging.getLogger(__name__)
+PLANNER_TIMEZONE = "Europe/Moscow"
 BUTTON_ROWS = (
     (("Добавить", "add"), ("Посмотреть", "list")),
     (("Изменить", "edit"), ("Удалить", "delete")),
@@ -43,12 +44,11 @@ PROMPTS = {
         "Пример — 1 2026-12-10 19:00 | Подготовка"
     ),
     "delete": "Введи номер события из списка. Пример — 1",
-    "city": "Введи название города. Доступны " + ", ".join(CITIES) + ".",
     "view": "Введи «сегодня» или «все».",
 }
 VIEW_ALIASES = {label: mode for mode, label in VIEW_LABELS.items()}
 COMMANDS = (
-    "add", "list", "edit", "delete", "settings", "city", "view", "cancel",
+    "add", "list", "edit", "delete", "settings", "view", "cancel",
 )
 HELP = (
     "Я помогу спланировать день. Используй кнопки или команды.\n\n"
@@ -58,15 +58,10 @@ HELP = (
     "/edit 1 2026-12-10 19:00 | Подготовка — изменить событие № 1\n"
     "/delete 1 — удалить событие № 1\n"
     "/settings — показать настройки\n"
-    "/city Москва — сменить город\n"
     "/view все — сменить период по умолчанию\n"
     "/cancel — отменить ввод"
 )
 EVENTS_PER_MESSAGE = 12
-
-
-def today_in(city: str) -> date:
-    return datetime.now(ZoneInfo(CITIES[city].timezone)).date()
 
 
 def event_details(text: str) -> tuple[str, str]:
@@ -95,7 +90,7 @@ def list_replies(planner: Planner, user_id: int, text: str) -> list[str]:
     mode = VIEW_ALIASES.get(requested, requested) or settings.view_mode
     day = None
     if mode == "today":
-        day = today_in(settings.city)
+        day = datetime.now(ZoneInfo(PLANNER_TIMEZONE)).date()
     elif mode != "all":
         day = parse_date(text)
 
@@ -138,13 +133,9 @@ def planner_replies(
     if action == "settings":
         settings = planner.get_settings(user_id)
         return [
-            f"Город — {settings.city}\n"
             f"Список по умолчанию — {VIEW_LABELS[settings.view_mode]}\n\n"
-            "Для изменения отправь /city или /view."
+            "Чтобы сменить режим, отправь /view."
         ]
-    if action == "city":
-        city = planner.set_city(user_id, text)
-        return [f"Город сохранён — {city}."]
     if action == "view":
         requested = text.casefold()
         mode = VIEW_ALIASES.get(requested, requested)

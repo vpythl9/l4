@@ -10,19 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-@dataclass(frozen=True)
-class City:
-    latitude: float
-    longitude: float
-    timezone: str
-
-
-CITIES = {
-    "Москва": City(55.76, 37.62, "Europe/Moscow"),
-    "Санкт-Петербург": City(59.94, 30.31, "Europe/Moscow"),
-    "Екатеринбург": City(56.84, 60.61, "Asia/Yekaterinburg"),
-    "Новосибирск": City(55.03, 82.92, "Asia/Novosibirsk"),
-}
 VIEW_LABELS = {"today": "сегодня", "all": "все"}
 DATABASE_PATH = Path(__file__).with_name("planner.db")
 DATE_PATTERN = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
@@ -38,7 +25,6 @@ class Event:
 
 @dataclass(frozen=True)
 class Settings:
-    city: str = "Москва"
     view_mode: str = "today"
 
 
@@ -82,6 +68,8 @@ class Planner:
         with self._connection() as db:
             db.executescript(
                 """
+                BEGIN IMMEDIATE;
+
                 CREATE TABLE IF NOT EXISTS events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
@@ -94,12 +82,17 @@ class Planner:
 
                 CREATE TABLE IF NOT EXISTS settings (
                     user_id INTEGER PRIMARY KEY,
-                    city TEXT NOT NULL,
                     view_mode TEXT NOT NULL
                         CHECK (view_mode IN ('today', 'all'))
                 );
                 """
             )
+            # В старой базе колонка city есть, а режим просмотра надо сохранить.
+            columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(settings)")
+            }
+            if "city" in columns:
+                db.execute("ALTER TABLE settings DROP COLUMN city")
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -164,30 +157,12 @@ class Planner:
     def get_settings(self, user_id: int) -> Settings:
         with self._connection() as db:
             row = db.execute(
-                "SELECT city, view_mode FROM settings WHERE user_id = ?",
+                "SELECT view_mode FROM settings WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
         if row is None:
             return DEFAULT_SETTINGS
-        return Settings(row["city"], row["view_mode"])
-
-    def set_city(self, user_id: int, text: str) -> str:
-        entered_city = text.strip().casefold()
-        city = next(
-            (name for name in CITIES if name.casefold() == entered_city), None
-        )
-        if city is None:
-            raise ValueError("Выбери город из списка.")
-        with self._connection() as db:
-            db.execute(
-                """
-                INSERT INTO settings (user_id, city, view_mode)
-                VALUES (?, ?, ?)
-                ON CONFLICT (user_id) DO UPDATE SET city = excluded.city
-                """,
-                (user_id, city, DEFAULT_SETTINGS.view_mode),
-            )
-        return city
+        return Settings(row["view_mode"])
 
     def set_view(self, user_id: int, mode: str) -> None:
         if mode not in VIEW_LABELS:
@@ -195,12 +170,12 @@ class Planner:
         with self._connection() as db:
             db.execute(
                 """
-                INSERT INTO settings (user_id, city, view_mode)
-                VALUES (?, ?, ?)
+                INSERT INTO settings (user_id, view_mode)
+                VALUES (?, ?)
                 ON CONFLICT (user_id) DO UPDATE
                     SET view_mode = excluded.view_mode
                 """,
-                (user_id, DEFAULT_SETTINGS.city, mode),
+                (user_id, mode),
             )
 
 
@@ -219,10 +194,9 @@ def demo() -> None:
         assert edited == Event(event.id, "2026-12-10 19:00", "Подготовка")
         assert planner.list_events(1) == [edited]
 
-        planner.set_city(1, "екатеринбург")
         planner.set_view(1, "all")
         restarted = Planner(path)
-        assert restarted.get_settings(1) == Settings("Екатеринбург", "all")
+        assert restarted.get_settings(1) == Settings("all")
         assert restarted.list_events(1) == [edited]
 
         assert not restarted.delete_event(2, event.id)
